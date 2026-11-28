@@ -1,0 +1,75 @@
+# docker-vela: el repo central-vela montado en /workspace + MariaDB local.
+# Los datos reales de un cliente (../../vela-privado, en Programacion/) se montan
+# aparte en /privado, solo lectura. Las otras carpetas se movieron a SEGURIDADRCJ;
+# vela-privado se quedó un nivel arriba.
+# Puertos: API 8300, Vite 5275, API de pruebas 8301, demos 5179, MariaDB 3307 (desde Windows).
+name: docker-vela
+
+services:
+  vela:
+    build: .
+    image: docker-vela:dev
+    init: true
+    volumes:
+      - ../central-vela:/workspace
+      # Datos reales de un cliente (respaldo .mdb, CSV, planos): FUERA del repo y de solo lectura.
+      # En el contenedor se ven en /privado y nada puede escribir ahi. Si la carpeta no existe,
+      # Docker la crea vacia. Ver README.
+      - ../../vela-privado:/privado:ro
+    ports:
+      - "8300:8300"
+      - "5275:5275"
+      - "8301:8301"
+      - "5179:5179"
+    environment:
+      TZ: America/Mexico_City
+      # La carpeta viene de Windows: sin sondeo, los cambios no despiertan la recarga.
+      CHOKIDAR_USEPOLLING: "true"
+      WATCHFILES_FORCE_POLLING: "true"
+    # Al encender: API :8300 y Vite :5275 (servicios-dev.sh) y la demo 3D :5179.
+    # La API de pruebas (:8301) no: vacía su base. El proceso principal es sleep,
+    # así el contenedor sigue vivo si un servicio se cae; el script lo vuelve a levantar.
+    command:
+      - bash
+      - -c
+      - |
+        bash /workspace/herramientas/servicios-dev.sh iniciar todo
+        mkdir -p /workspace/registros
+        (
+          while true; do
+            echo "$$(date '+%F %T') arranca demo-modelos" >> /workspace/registros/demo-modelos.log
+            (cd /workspace/frontend && npm run demo:modelos) >> /workspace/registros/demo-modelos.log 2>&1
+            sleep 3
+          done
+        ) &
+        disown
+        exec sleep infinity
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  mariadb:
+    image: mariadb:10.11
+    environment:
+      TZ: America/Mexico_City
+      # root: lo usa `make esquema` del repo (-pvela_root_dev).
+      MARIADB_ROOT_PASSWORD: vela_root_dev
+      # vela_app con todo sobre `vela`, solo en desarrollo (lo da la imagen por MARIADB_DATABASE).
+      # Las bases de pruebas (vela_test, vela_<copia>) las crea herramientas/bases.sh del repo y
+      # tambien reciben ALL, para que pytest pueda limpiar. NUNCA se limpia `vela`: pytest usa vela_test.
+      # En produccion, vela_app solo tiene los GRANT de 001_inicial.sql (hechos: SELECT e INSERT).
+      MARIADB_DATABASE: vela
+      MARIADB_USER: vela_app
+      MARIADB_PASSWORD: vela_dev
+    ports:
+      - "3307:3306"
+    volumes:
+      - mariadb-datos:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  mariadb-datos:
